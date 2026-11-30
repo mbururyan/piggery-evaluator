@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/farmer.dart';
+import 'admin_data.dart';
 import 'farmer_service.dart';
 
 /// The EO's farmers, split for the "Due for a visit" screen.
@@ -43,6 +44,9 @@ class DueVisitsService {
   StreamSubscription<List<Farmer>>? _sub;
   String? _uid;
 
+  /// For admins: undoes the two listeners on AdminData.
+  VoidCallback? _detachAdmin;
+
   Future<int> _months() async {
     final ref = FirebaseFirestore.instance.collection('settings').doc('visits');
     DocumentSnapshot<Map<String, dynamic>>? snap;
@@ -57,20 +61,46 @@ class DueVisitsService {
     return (m == null || m < 1) ? _defaultMonths : m;
   }
 
-  Future<void> start(String uid) async {
+  /// [admin]: work it out across every EO's farmers (26 Nov), narrowed to
+  /// the admin's EO filter, instead of the signed-in EO's own.
+  Future<void> start(String uid, {bool admin = false}) async {
     if (_uid == uid) return;
     stop();
     _uid = uid;
     final months = await _months();
     if (_uid != uid) return; // logged out while settings loaded
-    _sub = FarmerService.instance.myFarmers().listen((farmers) {
-      due.value = split(farmers, months: months, now: DateTime.now());
-    });
+
+    if (!admin) {
+      _sub = FarmerService.instance.myFarmers().listen((farmers) {
+        due.value = split(farmers, months: months, now: DateTime.now());
+      });
+      return;
+    }
+
+    // Recalculated when the farmers change OR the admin picks another EO.
+    final data = AdminData.instance;
+    void recalc() {
+      final all = data.farmers.value;
+      if (all == null) return;
+      final eo = data.eoFilter.value;
+      final scoped = eo == null ? all : all.where((f) => f.assignedEoUid == eo).toList();
+      due.value = split(scoped, months: months, now: DateTime.now());
+    }
+
+    data.farmers.addListener(recalc);
+    data.eoFilter.addListener(recalc);
+    _detachAdmin = () {
+      data.farmers.removeListener(recalc);
+      data.eoFilter.removeListener(recalc);
+    };
+    recalc();
   }
 
   void stop() {
     _sub?.cancel();
     _sub = null;
+    _detachAdmin?.call();
+    _detachAdmin = null;
     _uid = null;
     due.value = null;
   }

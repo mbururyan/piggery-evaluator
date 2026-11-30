@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/farmer.dart';
 import '../services/auth_service.dart';
 import '../services/farmer_service.dart';
+import '../services/session_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../utils/snackbars.dart';
@@ -36,9 +37,10 @@ class FarmerDetailScreen extends StatelessWidget {
       builder: (context, snap) {
         final farmer = snap.data;
         final uid = AuthService.instance.currentUser?.uid;
-        // Only the farmer's own EO edits them (contact + location only);
-        // everything else belongs to the office.
-        final canEdit = farmer != null && farmer.assignedEoUid == uid;
+        // The farmer's own EO edits them (contact, location, a missing
+        // PF); admins (26 Nov) edit any farmer, PF changes included.
+        final canEdit = farmer != null &&
+            (farmer.assignedEoUid == uid || SessionService.instance.profile.isAdmin);
 
         return Scaffold(
           appBar: AppBar(
@@ -95,13 +97,19 @@ class FarmerDetailScreen extends StatelessWidget {
           const SizedBox(height: 6),
           Row(
             children: [
-              // No PF is shown quietly: the EO can't assign one (the office
-              // does, from the web queue), so it isn't an amber "act now".
-              _Pill(
-                text: farmer.pfNumber ?? 'No PF',
-                fg: farmer.pfNumber == null ? AppColors.muted : AppColors.green,
-                bg: farmer.pfNumber == null ? AppColors.line : AppColors.greenTint,
-              ),
+              // The PF lives here now, not on the card (26 Nov). A missing
+              // one is said plainly, in orange: EOs can fill it in (Edit).
+              // A PF typed offline shows as being checked until the
+              // Cloud Function claims it.
+              if (farmer.pfNumber != null)
+                _Pill(text: farmer.pfNumber!, fg: AppColors.green, bg: AppColors.greenTint)
+              else if (farmer.pfReported != null)
+                _Pill(
+                    text: '${farmer.pfReported} · being checked',
+                    fg: AppColors.amberText,
+                    bg: AppColors.amberTint)
+              else
+                const _Pill(text: 'PF blank', fg: AppColors.alert, bg: AppColors.alertTint),
               if (farmer.hasPendingWrites) ...[
                 const SizedBox(width: 8),
                 const Icon(Icons.cloud_upload_outlined,
@@ -119,7 +127,8 @@ class FarmerDetailScreen extends StatelessWidget {
             _NeedsUpdateBanner(
               needs: farmer.needsUpdate,
               // Only the farmer's own EO can fix it; others just see it.
-              onUpdate: farmer.assignedEoUid == AuthService.instance.currentUser?.uid
+              onUpdate: farmer.assignedEoUid == AuthService.instance.currentUser?.uid ||
+                      SessionService.instance.profile.isAdmin
                   ? () => Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) => RegisterFarmerScreen(existing: farmer)))
                   : null,
@@ -136,6 +145,7 @@ class FarmerDetailScreen extends StatelessWidget {
                     Formatters.displayPhone(farmer.mobile),
                     onTap: () => _call(context, farmer.mobile),
                   ),
+            _Row('PF number', farmer.pfNumber ?? farmer.pfReported ?? 'Blank'),
             _Row('ID number', farmer.idNumber ?? '—'),
             _Row('Email', farmer.email ?? '—'),
             _Row('Location',
@@ -378,6 +388,9 @@ class _NeedsUpdateBanner extends StatelessWidget {
     'location': 'County and sub-county',
     'phone': 'Mobile number (missing or shared with another farmer)',
     'id': 'ID number (optional)',
+    // Set by the Cloud Function when a PF typed offline turned out to
+    // belong to another farmer (26 Nov). An admin sorts it out.
+    'pf': 'PF number: the one entered belongs to another farmer',
   };
 
   @override

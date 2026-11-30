@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 
+import 'admin_data.dart';
 import 'auth_service.dart';
 import 'due_visits.dart';
 import 'sync_service.dart';
@@ -26,6 +27,11 @@ class UserProfile {
   /// What the pill shows. Stored values stay short and lowercase; this
   /// is only the display form.
   String get roleLabel => role == 'admin' ? 'Admin' : 'EO';
+
+  /// Admins see every EO's farmers and visits, with an EO filter (26 Nov).
+  /// Set only in the console or by the account script, never from a phone:
+  /// the rules stop anyone changing their own role.
+  bool get isAdmin => role == 'admin';
 
   static const unknown = UserProfile(
     uid: '',
@@ -88,8 +94,12 @@ class SessionService {
     // Start watching for unsynced work as soon as we know who's signed in,
     // even if the profile read above failed: pending writes matter either way.
     SyncService.instance.start(user.uid);
+    // Admins: the department-wide data their screens share. Started
+    // before DueVisitsService, which reads it for admins.
+    final admin = _profile?.isAdmin ?? false;
+    if (admin) AdminData.instance.start();
     // Who's due for a visit, for the dot on ☰ and the drawer count.
-    DueVisitsService.instance.start(user.uid);
+    DueVisitsService.instance.start(user.uid, admin: admin);
 
     // Tag crash reports with who was using the phone, so "James's app
     // crashed" can be found. uid and username only: no names or phone
@@ -106,6 +116,7 @@ class SessionService {
     _profile = null;
     SyncService.instance.stop();
     DueVisitsService.instance.stop();
+    AdminData.instance.stop();
     // The next person to sign in on this phone gets their own reports.
     FirebaseCrashlytics.instance.setUserIdentifier('');
   }

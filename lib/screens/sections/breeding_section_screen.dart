@@ -129,9 +129,10 @@ class _BreedingSectionScreenState extends State<BreedingSectionScreen> {
                 _row(
                   r.$2,
                   AnswerSegment(
-                    // Yes/No; "No" is only orange on the two scored rows
-                    // (FCL source, replacement programme). On sync and AI
-                    // it's amber: recorded, not held against the farm.
+                    // Yes/No; "No" is only orange on the scored row
+                    // (replacement programme, since 30 Nov). On source,
+                    // sync and AI it's amber: recorded, not held against
+                    // the farm.
                     options: [
                       const AnswerOption(true, 'Yes', Tone.good),
                       AnswerOption(false, 'No', r.$3 ? Tone.bad : Tone.warn),
@@ -139,7 +140,11 @@ class _BreedingSectionScreenState extends State<BreedingSectionScreen> {
                     value: _yesNo[r.$1],
                     enabled: !_locked,
                     onChanged: (v) => _touch(() => _yesNo[r.$1] = v as bool),
+                    // Tap the chosen answer again: back to blank. The
+                    // payload spreads _yesNo, so a removed key isn't saved.
+                    onCleared: () => _touch(() => _yesNo.remove(r.$1)),
                   ),
+                  note: r.$3 ? null : 'Recorded, not scored',
                 ),
               _row(
                 'Highest parity',
@@ -158,7 +163,8 @@ class _BreedingSectionScreenState extends State<BreedingSectionScreen> {
     );
   }
 
-  Widget _row(String label, Widget trailing, {bool last = false}) => Container(
+  Widget _row(String label, Widget trailing, {bool last = false, String? note}) =>
+      Container(
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
           border: last
@@ -167,8 +173,19 @@ class _BreedingSectionScreenState extends State<BreedingSectionScreen> {
         ),
         child: Row(children: [
           Expanded(
-              child: Text(label,
-                  style: const TextStyle(fontSize: 13.5, color: AppColors.ink))),
+              child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  style: const TextStyle(fontSize: 13.5, color: AppColors.ink)),
+              if (note != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(note,
+                      style: const TextStyle(fontSize: 11, color: AppColors.muted)),
+                ),
+            ],
+          )),
           const SizedBox(width: 8),
           trailing,
         ]),

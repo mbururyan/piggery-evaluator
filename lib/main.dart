@@ -9,6 +9,7 @@ import 'firebase_options.dart';
 import 'screens/splash_screen.dart';
 import 'theme/app_theme.dart';
 
+
 Future<void> main() async {
   // Needed before any await in main(): plugins (Firebase here) talk to the
   // platform, and that channel only exists once the binding is up.

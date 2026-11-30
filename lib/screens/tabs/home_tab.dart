@@ -59,7 +59,11 @@ class HomeTab extends StatelessWidget {
                     // the reason to open the drawer. Farmers with no visit
                     // on record don't count, or it would always be on.
                     icon: Badge(
-                      isLabelVisible: (due?.overdue.length ?? 0) > 0,
+                      // Not for admins: across the whole department some
+                      // farmer is always overdue, so the dot would never go
+                      // out and stop meaning anything. They have the
+                      // drawer count instead.
+                      isLabelVisible: !profile.isAdmin && (due?.overdue.length ?? 0) > 0,
                       smallSize: 9,
                       backgroundColor: AppColors.alert,
                       child: const Icon(Icons.menu, color: AppColors.muted),

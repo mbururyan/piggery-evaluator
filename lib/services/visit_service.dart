@@ -130,6 +130,21 @@ class VisitService {
               : (b.createdAt ?? DateTime.now()).compareTo(a.createdAt ?? DateTime.now());
         }));
 
+  /// Every EO's visits dated on or after [since], newest first: admins
+  /// only (26 Nov). One range filter on visit_date, which Firestore indexes
+  /// by itself, so no composite index is needed; status and EO are
+  /// filtered on the phone.
+  Stream<List<Visit>> allVisits({required DateTime since}) => _visits
+      .where('visit_date', isGreaterThanOrEqualTo: Timestamp.fromDate(since))
+      .snapshots()
+      .map((s) => s.docs.map(Visit.fromDoc).toList()
+        ..sort((a, b) {
+          final byDate = b.visitDate.compareTo(a.visitDate);
+          return byDate != 0
+              ? byDate
+              : (b.createdAt ?? DateTime.now()).compareTo(a.createdAt ?? DateTime.now());
+        }));
+
   /// The recommendations from this farmer's most recent SUBMITTED visit
   /// (by any EO), for close-out's "what happened?" check. Null if there
   /// was none.

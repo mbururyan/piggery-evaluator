@@ -2,12 +2,15 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/material.dart';
 
 import '../models/farmer.dart';
+import '../services/admin_data.dart';
 import '../services/due_visits.dart';
 import '../services/farmer_service.dart';
 import '../services/projection_export.dart';
 import '../services/projections.dart';
+import '../services/session_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/charts.dart';
+import '../widgets/eo_filter.dart';
 import 'due_visits_screen.dart';
 import 'farmer_detail_screen.dart';
 
@@ -30,7 +33,12 @@ class ProjectionsScreen extends StatefulWidget {
 }
 
 class _ProjectionsScreenState extends State<ProjectionsScreen> {
-  final _farmers = FarmerService.instance.myFarmers();
+  final _admin = SessionService.instance.profile.isAdmin;
+
+  // EOs: their own farmers. Admins (26 Nov): every farmer from AdminData,
+  // narrowed by the shared EO filter, so the page shows department totals.
+  late final Stream<List<Farmer>>? _farmers =
+      _admin ? null : FarmerService.instance.myFarmers();
 
   /// Which month rows are open, by position. Several can be open at once,
   /// so two months' farms can be compared side by side while scrolling.
@@ -42,55 +50,73 @@ class _ProjectionsScreenState extends State<ProjectionsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // The stream sits outside the Scaffold so the app bar's Excel button
-    // exports exactly the numbers on screen.
-    return StreamBuilder<List<Farmer>>(
-      stream: _farmers,
-      builder: (context, snap) {
-        final farmers = snap.data;
-        // The same limit as "Due for a visit", so "over 4 months old"
-        // here and the drawer's count always agree.
-        final staleMonths = DueVisitsService.instance.due.value?.months ?? 4;
-        final p = farmers == null
-            ? null
-            : Projections.compute(farmers, now: DateTime.now(), staleMonths: staleMonths);
-
-        return Scaffold(
-          appBar: AppBar(
-            backgroundColor: AppColors.page,
-            foregroundColor: AppColors.ink,
-            titleSpacing: 0,
-            title: const Text('Projections',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            actions: [
-              if (p != null && p.countedFarms > 0)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: TextButton.icon(
-                    onPressed: _exporting ? null : () => _export(p, staleMonths),
-                    icon: _exporting
-                        ? const SizedBox.square(
-                            dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.file_download_outlined, size: 18),
-                    label: const Text('Excel',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                  ),
-                ),
-            ],
-          ),
-          body: p == null
-              ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
-              : _body(p, staleMonths),
+    if (!_admin) {
+      return StreamBuilder<List<Farmer>>(
+        stream: _farmers,
+        builder: (context, snap) => _page(snap.data),
+      );
+    }
+    final data = AdminData.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([data.farmers, data.eoFilter, data.people]),
+      builder: (context, _) {
+        final eo = data.eoFilter.value;
+        return _page(
+          data.farmers.value?.where((f) => eo == null || f.assignedEoUid == eo).toList(),
+          title: data.labelFor(eo),
         );
       },
     );
   }
 
-  Future<void> _export(Projections p, int staleMonths) async {
+  /// [title]: for admins, "All EOs" or the filtered EO, which heads the
+  /// Excel file. Null for an EO (the file takes their own name).
+  Widget _page(List<Farmer>? farmers, {String? title}) {
+    // The data sits outside the Scaffold so the app bar's Excel button
+    // exports exactly the numbers on screen.
+    // The same limit as "Due for a visit", so "over 4 months old"
+    // here and the drawer's count always agree.
+    final staleMonths = DueVisitsService.instance.due.value?.months ?? 4;
+    final p = farmers == null
+        ? null
+        : Projections.compute(farmers, now: DateTime.now(), staleMonths: staleMonths);
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: AppColors.page,
+        foregroundColor: AppColors.ink,
+        titleSpacing: 0,
+        title: const Text('Projections',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        actions: [
+          if (p != null && p.countedFarms > 0)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: TextButton.icon(
+                onPressed: _exporting ? null : () => _export(p, staleMonths, title),
+                icon: _exporting
+                    ? const SizedBox.square(
+                        dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.file_download_outlined, size: 18),
+                label: const Text('Excel',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+            ),
+        ],
+      ),
+      body: p == null
+          ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
+          : _body(p, staleMonths),
+    );
+  }
+
+  Future<void> _export(Projections p, int staleMonths, String? title) async {
     setState(() => _exporting = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await ProjectionExport.share(p, staleMonths: staleMonths);
+      // Admins' files carry an EO column: they mix every EO's farms.
+      await ProjectionExport.share(p,
+          staleMonths: staleMonths, title: title, withEo: _admin);
     } catch (e, st) {
       // Same as the PDF export: tell the EO, and send the details to
       // Crashlytics so the real error can be seen.
@@ -108,9 +134,15 @@ class _ProjectionsScreenState extends State<ProjectionsScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
       children: [
-        const Text(
-          "Pigs reaching ${Projections.readyAge} months, from each of your farms' latest count.",
-          style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+        if (_admin) ...[
+          const Align(alignment: Alignment.centerLeft, child: EoFilterChip()),
+          const SizedBox(height: 8),
+        ],
+        Text(
+          _admin
+              ? "Pigs reaching ${Projections.readyAge} months, from each farm's latest count."
+              : "Pigs reaching ${Projections.readyAge} months, from each of your farms' latest count.",
+          style: const TextStyle(fontSize: 12.5, color: AppColors.muted),
         ),
         const SizedBox(height: 12),
         if (p.countedFarms == 0)
@@ -245,7 +277,8 @@ class _ProjectionsScreenState extends State<ProjectionsScreen> {
       if (p.laterPigs > 0)
         _note('${p.laterPigs} younger pigs will be ready after $lastName.'),
       if (p.uncountedFarms > 0)
-        _note('${p.uncountedFarms} of your farms have no count yet and are not included.'),
+        _note('${p.uncountedFarms} ${_admin ? '' : 'of your '}farms have no count yet '
+            'and are not included.'),
       _note('Litters born after a visit are not counted, so later months will '
           'turn out higher than shown.'),
       _note('These are pigs reaching market age, not confirmed deliveries to FCL.'),

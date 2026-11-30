@@ -6,16 +6,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/farmer.dart';
 import '../../models/farmer_sort.dart';
+import '../../services/admin_data.dart';
 import '../../services/auth_service.dart';
 import '../../services/farmer_service.dart';
+import '../../services/session_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/eo_filter.dart';
 import '../../widgets/farmer_card.dart';
 import '../../widgets/tab_header.dart';
 import '../register_farmer_screen.dart';
 
 /// "My farmers" (the EO's own, cached on the phone, works offline) or
 /// "All farmers" (everyone's, fetched from the server a page at a time).
+///
+/// Admins (26 Nov) get neither toggle: one list of every registered
+/// farmer, already on the phone from AdminData, narrowed by the shared
+/// EO filter. Being on the phone, every sort works and search is instant.
 enum FarmerView { mine, all }
 
 class FarmersTab extends StatefulWidget {
@@ -42,14 +49,16 @@ class _FarmersTabState extends State<FarmersTab> {
 
   // Made once, not inside build(): a new stream on every rebuild would
   // drop and re-open the Firestore listener each time a key is typed.
-  late final Stream<List<Farmer>> _mine = FarmerService.instance.myFarmers();
+  final _admin = SessionService.instance.profile.isAdmin;
+  late final Stream<List<Farmer>>? _mine =
+      _admin ? null : FarmerService.instance.myFarmers();
   final String? _uid = AuthService.instance.currentUser?.uid;
 
   /// Only Newest and A–Z work across all farmers (the visit-based sorts
   /// need every farmer on the phone, which All deliberately avoids). The
   /// saved choice is kept for when the EO switches back to My farmers.
   FarmerSort get _effectiveSort =>
-      _view == FarmerView.all && !_worksForAll(_sort) ? FarmerSort.az : _sort;
+      !_admin && _view == FarmerView.all && !_worksForAll(_sort) ? FarmerSort.az : _sort;
 
   static bool _worksForAll(FarmerSort s) =>
       s == FarmerSort.newest || s == FarmerSort.az;
@@ -119,23 +128,27 @@ class _FarmersTabState extends State<FarmersTab> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Show',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    _Segment(
-                      label: 'My farmers',
-                      selected: _view == FarmerView.mine,
-                      onTap: () => pickView(FarmerView.mine),
-                    ),
-                    const SizedBox(width: 8),
-                    _Segment(
-                      label: 'All farmers',
-                      selected: _view == FarmerView.all,
-                      onTap: () => pickView(FarmerView.all),
-                    ),
-                  ]),
-                  const SizedBox(height: 16),
+                  // Admins have one list (every farmer, by EO filter), so
+                  // there's no My/All choice to make.
+                  if (!_admin) ...[
+                    const Text('Show',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      _Segment(
+                        label: 'My farmers',
+                        selected: _view == FarmerView.mine,
+                        onTap: () => pickView(FarmerView.mine),
+                      ),
+                      const SizedBox(width: 8),
+                      _Segment(
+                        label: 'All farmers',
+                        selected: _view == FarmerView.all,
+                        onTap: () => pickView(FarmerView.all),
+                      ),
+                    ]),
+                    const SizedBox(height: 16),
+                  ],
                   const Text('Sort by',
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
@@ -151,7 +164,7 @@ class _FarmersTabState extends State<FarmersTab> {
   }
 
   Widget _sortTile(BuildContext sheetCtx, FarmerSort s) {
-    final enabled = _view == FarmerView.mine || _worksForAll(s);
+    final enabled = _admin || _view == FarmerView.mine || _worksForAll(s);
     final selected = s == _effectiveSort;
     return ListTile(
       contentPadding: EdgeInsets.zero,
@@ -187,14 +200,16 @@ class _FarmersTabState extends State<FarmersTab> {
 
   @override
   Widget build(BuildContext context) {
-    final all = _view == FarmerView.all;
+    // For an admin "all" is just the title: their list is local, not the
+    // server-paged All farmers view.
+    final all = !_admin && _view == FarmerView.all;
     final chipLabel = all ? 'All · ${_effectiveSort.label}' : _effectiveSort.label;
 
     Widget header({int? count, String? countLine}) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             TabHeader(
-              title: all ? 'All farmers' : 'My farmers',
+              title: all || _admin ? 'All farmers' : 'My farmers',
               count: count,
               action: IconButton(
                 tooltip: 'Register a new farmer',
@@ -203,6 +218,10 @@ class _FarmersTabState extends State<FarmersTab> {
                 onPressed: _openRegister,
               ),
             ),
+            if (_admin) ...[
+              const SizedBox(height: 6),
+              const Align(alignment: Alignment.centerLeft, child: EoFilterChip()),
+            ],
             const SizedBox(height: 10),
             TextField(
               controller: _searchCtrl,
@@ -236,6 +255,23 @@ class _FarmersTabState extends State<FarmersTab> {
           ],
         );
 
+    if (_admin) {
+      final data = AdminData.instance;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
+        child: ListenableBuilder(
+          listenable: Listenable.merge([data.farmers, data.eoFilter, data.people]),
+          builder: (context, _) {
+            final eo = data.eoFilter.value;
+            final list = data.farmers.value
+                ?.where((f) => eo == null || f.assignedEoUid == eo)
+                .toList();
+            return _localList(list, false, header);
+          },
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
       child: all
@@ -254,32 +290,36 @@ class _FarmersTabState extends State<FarmersTab> {
             )
           : StreamBuilder<List<Farmer>>(
               stream: _mine,
-              builder: (context, snap) {
-                final list = snap.data;
-                final shown = (list ?? const <Farmer>[])
-                    .where((f) => f.matches(_query))
-                    .toList();
-                _effectiveSort.apply(shown);
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    header(
-                      count: list?.length,
-                      countLine: _query.isEmpty
-                          ? '${shown.length} farmers'
-                          : '${shown.length} of ${list?.length ?? 0}',
-                    ),
-                    Expanded(child: _mineBody(snap, list, shown)),
-                  ],
-                );
-              },
+              builder: (context, snap) => _localList(snap.data, snap.hasError, header),
             ),
     );
   }
 
-  Widget _mineBody(AsyncSnapshot<List<Farmer>> snap, List<Farmer>? list,
-      List<Farmer> shown) {
-    if (snap.hasError) {
+  /// A list that's already on the phone: an EO's own farmers, or an
+  /// admin's every farmer. Searched and sorted locally.
+  Widget _localList(
+    List<Farmer>? list,
+    bool hasError,
+    Widget Function({int? count, String? countLine}) header,
+  ) {
+    final shown = (list ?? const <Farmer>[]).where((f) => f.matches(_query)).toList();
+    _effectiveSort.apply(shown);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header(
+          count: list?.length,
+          countLine: _query.isEmpty
+              ? '${shown.length} farmers'
+              : '${shown.length} of ${list?.length ?? 0}',
+        ),
+        Expanded(child: _mineBody(hasError, list, shown)),
+      ],
+    );
+  }
+
+  Widget _mineBody(bool hasError, List<Farmer>? list, List<Farmer> shown) {
+    if (hasError) {
       return const EmptyState(
         icon: Icons.error_outline,
         title: 'Could not load farmers',
@@ -290,18 +330,21 @@ class _FarmersTabState extends State<FarmersTab> {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2.4));
     }
     if (list.isEmpty) {
-      return const EmptyState(
+      return EmptyState(
         icon: Icons.groups_outlined,
-        message:
-            'Your assigned farmers will appear here. Register one with the + above.',
+        message: _admin
+            ? 'No farmers assigned to this EO.'
+            : 'Your assigned farmers will appear here. Register one with the + above.',
       );
     }
     if (shown.isEmpty) {
       return EmptyState(
         icon: Icons.search_off,
         title: 'No matches',
-        message: 'None of your farmers match "${_query.trim()}". '
-            'Try All farmers in the sort menu.',
+        message: _admin
+            ? 'No farmers match "${_query.trim()}".'
+            : 'None of your farmers match "${_query.trim()}". '
+                'Try All farmers in the sort menu.',
       );
     }
     return ListView.separated(
@@ -309,7 +352,7 @@ class _FarmersTabState extends State<FarmersTab> {
       itemCount: shown.length,
       separatorBuilder: (_, __) => const SizedBox(height: 9),
       itemBuilder: (context, i) =>
-          FarmerCard(farmer: shown[i], currentUid: _uid),
+          FarmerCard(farmer: shown[i], currentUid: _uid, showEo: _admin),
     );
   }
 }

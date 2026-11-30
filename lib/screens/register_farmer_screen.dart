@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../constants/kenya_locations.dart';
 import '../models/farmer.dart';
 import '../services/farmer_service.dart';
+import '../services/session_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/validators.dart';
 import 'farmer_detail_screen.dart';
@@ -25,6 +26,11 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
   final _nameCtrl = TextEditingController();
   final _mobileCtrl = TextEditingController();
   final _idCtrl = TextEditingController();
+  final _pfCtrl = TextEditingController();
+
+  /// "PF10432 already belongs to …", shown under the PF field.
+  String? _pfError;
+  final _admin = SessionService.instance.profile.isAdmin;
   final _emailCtrl = TextEditingController();
   final _wardCtrl = TextEditingController();
 
@@ -42,6 +48,10 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
 
   bool get _isEdit => widget.existing != null;
 
+  /// EOs set a PF when registering, or add one to a farmer who has none.
+  /// Changing a PF a farmer already has is admins only (Ryan, 26 Nov).
+  bool get _pfEditable => !_isEdit || _admin || widget.existing!.pfNumber == null;
+
   @override
   void initState() {
     super.initState();
@@ -50,6 +60,7 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
     _nameCtrl.text = f.name;
     _mobileCtrl.text = f.mobile;
     _idCtrl.text = f.idNumber ?? '';
+    _pfCtrl.text = f.pfNumber ?? f.pfReported ?? '';
     _emailCtrl.text = f.email ?? '';
     _wardCtrl.text = f.location.ward ?? '';
     // A stored county the dropdown doesn't know (e.g. a spelling from the
@@ -69,6 +80,7 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
     _nameCtrl.dispose();
     _mobileCtrl.dispose();
     _idCtrl.dispose();
+    _pfCtrl.dispose();
     _emailCtrl.dispose();
     _wardCtrl.dispose();
     super.dispose();
@@ -83,6 +95,34 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _saving = true);
+
+    // --- PF check (blocks: a PF can belong to one farmer only). Asks the
+    //     server; with no signal it can't, and the PF is saved as
+    //     "reported" for the Cloud Function to claim when it syncs. ---
+    final pf = FarmerService.normalizePf(_pfCtrl.text);
+    final pfChanged = _pfEditable && pf != widget.existing?.pfNumber;
+    var pfChecked = false;
+    if (pf != null && pfChanged) {
+      final check =
+          await FarmerService.instance.checkPf(pf, exceptFarmerId: widget.existing?.id);
+      if (!mounted) return;
+      if (check.status == PfStatus.taken) {
+        setState(() {
+          _pfError = '$pf already belongs to ${check.ownerName ?? 'another farmer'}';
+          _saving = false;
+        });
+        return;
+      }
+      pfChecked = check.status == PfStatus.free;
+      // An admin replacing a PF must see the change go through: releasing
+      // one lock and claiming another can't be queued blind.
+      if (_isEdit && _admin && !pfChecked) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Changing a PF needs signal. Try again when online.')));
+        return;
+      }
+    }
 
     // --- Duplicate check (warns, never blocks: one person can own two
     //     farms). Skipped when the EO already saw the warning for this
@@ -109,14 +149,29 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
     }
 
     if (_isEdit) {
+      final existing = widget.existing!;
       FarmerService.instance.update(
-        existing: widget.existing!,
+        existing: existing,
         name: _nameCtrl.text,
         mobile: _mobileCtrl.text,
         idNumber: _idCtrl.text,
         email: _emailCtrl.text,
         location: _location,
+        // An EO adding a PF to a farmer without one: claimed on the server.
+        pfReported: !_admin && pfChanged ? pf : null,
       );
+      if (_admin && pfChanged) {
+        try {
+          await FarmerService.instance.changePf(existing, pf);
+        } catch (_) {
+          if (!mounted) return;
+          setState(() => _saving = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text("The PF couldn't be changed (it may have just been "
+                  'taken). The other details were saved.')));
+          return;
+        }
+      }
       if (!mounted) return;
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -132,6 +187,8 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
       idNumber: _idCtrl.text,
       email: _emailCtrl.text,
       location: _location,
+      pf: pf,
+      pfChecked: pfChecked,
     );
 
     // Already saved on the phone. This only asks whether the server has
@@ -146,9 +203,11 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
 
     final name = _nameCtrl.text.trim();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(synced
-          ? '$name registered and synced'
-          : '$name saved on this phone · will sync when online'),
+      content: Text((synced
+              ? '$name registered and synced'
+              : '$name saved on this phone · will sync when online') +
+          // Said plainly, so nobody assumes an unchecked PF is final.
+          (pf != null && !pfChecked ? '. $pf will be checked once online.' : '')),
       backgroundColor: synced ? AppColors.green : AppColors.amber,
       duration: const Duration(seconds: 4),
     ));
@@ -210,7 +269,7 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
                   textInputAction: TextInputAction.next,
                   textCapitalization: TextCapitalization.words,
                   decoration:
-                      const InputDecoration(hintText: 'e.g. Achieng Rose Farm'),
+                      const InputDecoration(hintText: 'e.g. John Kamau Mwangi'),
                   validator: (v) => Validators.required(v, 'Name'),
                 ),
                 const SizedBox(height: 16),
@@ -241,6 +300,32 @@ class _RegisterFarmerScreenState extends State<RegisterFarmerScreen> {
                     return RegExp(r'^\d{6,9}$').hasMatch(t)
                         ? null
                         : 'ID numbers are 6–9 digits';
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                _label('PF number'),
+                TextFormField(
+                  controller: _pfCtrl,
+                  enabled: _pfEditable,
+                  textCapitalization: TextCapitalization.characters,
+                  textInputAction: TextInputAction.next,
+                  onChanged: (_) {
+                    if (_pfError != null) setState(() => _pfError = null);
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Optional · e.g. PF10432',
+                    errorText: _pfError,
+                    helperText: _pfEditable ? null : 'Only an admin can change a PF',
+                  ),
+                  // Optional, but if typed it must be a real PF shape.
+                  // "10432" is accepted and stored as "PF10432".
+                  validator: (v) {
+                    final pf = FarmerService.normalizePf(v);
+                    if (pf == null) return null;
+                    return FarmerService.isValidPf(pf)
+                        ? null
+                        : 'PF numbers look like PF10432';
                   },
                 ),
                 const SizedBox(height: 16),

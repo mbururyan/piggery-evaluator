@@ -85,9 +85,10 @@ class _ChecklistSectionScreenState extends State<ChecklistSectionScreen> {
         section: _section,
         locked: _locked,
         // "3 answered", never "3 left": every question can be skipped
-        // (23 Nov). The score joins once everything's answered.
+        // (23 Nov). The score joins once everything's answered. The
+        // hint names the undo, since tap-again-to-clear isn't obvious.
         footerNote: answered == 0
-            ? 'Answer what applies, skip the rest'
+            ? 'Answer what applies. Tap an answer again to clear it'
             : answered == t.rows.length
                 ? 'Score ${t.score(_answers)}'
                 : '$answered answered',
@@ -113,6 +114,13 @@ class _ChecklistSectionScreenState extends State<ChecklistSectionScreen> {
                     _answers[t.rows[i].id] = v;
                     _saved = false;
                   }),
+                  // Removing the key (not storing null) is what makes it
+                  // blank everywhere: the save replaces the whole section
+                  // map, so the old answer is gone from Firestore too.
+                  onCleared: () => setState(() {
+                    _answers.remove(t.rows[i].id);
+                    _saved = false;
+                  }),
                 ),
             ],
           ),
@@ -131,6 +139,7 @@ class _QuestionRow extends StatelessWidget {
     required this.enabled,
     required this.last,
     required this.onChanged,
+    required this.onCleared,
   });
 
   final ChecklistRow row;
@@ -139,6 +148,7 @@ class _QuestionRow extends StatelessWidget {
   final bool enabled;
   final bool last;
   final ValueChanged<Object> onChanged;
+  final VoidCallback onCleared;
 
   @override
   Widget build(BuildContext context) {
@@ -159,6 +169,14 @@ class _QuestionRow extends StatelessWidget {
             child: Text(row.hint!,
                 style: const TextStyle(fontSize: 11, color: AppColors.alert)),
           ),
+        // Tells the EO (and the farmer looking over their shoulder) that
+        // a "No" here costs nothing, so there's no reason to fudge it.
+        if (!row.scored)
+          const Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Text('Recorded, not scored',
+                style: TextStyle(fontSize: 11, color: AppColors.muted)),
+          ),
       ],
     );
     final answers = AnswerSegment(
@@ -167,6 +185,7 @@ class _QuestionRow extends StatelessWidget {
       enabled: enabled,
       expand: stacked,
       onChanged: onChanged,
+      onCleared: onCleared,
     );
 
     return Container(

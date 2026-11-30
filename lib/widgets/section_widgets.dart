@@ -17,12 +17,18 @@ import '../theme/app_theme.dart';
 ///
 /// [expand] stretches the buttons to share the full width: used when
 /// they sit under the question, where left-aligned chips looked ragged.
+///
+/// [onCleared]: tapping the answer that's ALREADY chosen un-chooses it,
+/// back to blank (30 Nov: an EO tapped "Okay" for weaners on a farm with
+/// none and had no way back). Optional, so a row that must keep an
+/// answer (Recommendations' review) simply doesn't pass it.
 class AnswerSegment extends StatelessWidget {
   const AnswerSegment({
     super.key,
     required this.options,
     required this.value,
     required this.onChanged,
+    this.onCleared,
     this.enabled = true,
     this.expand = false,
   });
@@ -30,6 +36,7 @@ class AnswerSegment extends StatelessWidget {
   final List<AnswerOption> options;
   final Object? value;
   final ValueChanged<Object> onChanged;
+  final VoidCallback? onCleared;
   final bool enabled;
   final bool expand;
 
@@ -59,7 +66,11 @@ class AnswerSegment extends StatelessWidget {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(9),
-        onTap: enabled ? () => onChanged(o.value) : null,
+        onTap: !enabled
+            ? null
+            : selected && onCleared != null
+                ? onCleared
+                : () => onChanged(o.value),
         child: Padding(
           // Big enough to hit with a thumb while holding a clipboard.
           padding: EdgeInsets.symmetric(horizontal: 11, vertical: expand ? 10 : 8),

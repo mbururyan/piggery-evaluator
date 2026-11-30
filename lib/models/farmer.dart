@@ -112,6 +112,7 @@ class Farmer {
   Farmer({
     required this.id,
     this.pfNumber,
+    this.pfReported,
     required this.status,
     required this.name,
     this.idNumber,
@@ -135,6 +136,11 @@ class Farmer {
 
   /// "PF15760": the business key. Null until the office assigns one.
   final String? pfNumber;
+
+  /// A PF typed in the field that couldn't be checked yet (no signal).
+  /// The Cloud Function claims it as [pfNumber] when it syncs, or flags a
+  /// clash for the office. Null once handled.
+  final String? pfReported;
 
   /// "active" or "pending_pf".
   final String status;
@@ -210,6 +216,7 @@ class Farmer {
     return Farmer(
       id: doc.id,
       pfNumber: d['pf_number'] as String?,
+      pfReported: d['pf_reported'] as String?,
       status: d['status'] as String? ?? 'pending_pf',
       name: d['name'] as String? ?? '',
       idNumber: d['id_number'] as String?,

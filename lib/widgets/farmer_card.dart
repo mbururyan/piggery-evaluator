@@ -5,14 +5,16 @@ import '../screens/farmer_detail_screen.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 
-/// One farmer in a list: the "avatar row" layout (variant B).
+/// One farmer in a list: the "avatar row" layout, four lines (26 Nov):
 ///
 ///   [AK]  Agnes Kawira Nkonge          Last visit
-///         PF23240 · Nairobi · Roysambu      3 Nov
-///         0725 249 525
+///         0725 249 525                      3 Nov
+///         Nairobi · Roysambu
+///         EO: Joseph Kimani
 ///
-/// Used by both My farmers and All farmers, so the two views look the
-/// same; All farmers adds whose farmer it is to the third line.
+/// No PF on the card (Ryan, 26 Nov): it's on the farmer's page, where a
+/// missing one is shown as "PF blank". Phone first, because EOs find
+/// farmers by phone number.
 class FarmerCard extends StatelessWidget {
   const FarmerCard({
     super.key,
@@ -27,7 +29,8 @@ class FarmerCard extends StatelessWidget {
   /// details-to-update dot shows (only the owner can fix it).
   final String? currentUid;
 
-  /// True in All farmers.
+  /// Kept so existing callers compile; the EO line now always shows
+  /// ("EO: You" on the EO's own farmers).
   final bool showEo;
 
   bool get _isMine => farmer.assignedEoUid == currentUid;
@@ -48,18 +51,9 @@ class FarmerCard extends StatelessWidget {
     final lastVisit = farmer.summary?.lastVisitDate;
     final needsUpdate = _isMine && farmer.needsUpdate.isNotEmpty;
 
-    // Line 2: PF (or a quiet "No PF") and where they are.
-    final line2 = [
-      farmer.pfNumber ?? 'No PF',
-      farmer.location.isEmpty ? 'No location' : farmer.location.short,
-    ].join(' · ');
-
-    // Line 3: phone, plus whose farmer it is in All farmers.
-    final line3 = [
-      if (farmer.mobile.isNotEmpty) Formatters.displayPhone(farmer.mobile),
-      if (showEo)
-        'EO: ${_isMine ? 'You' : (farmer.assignedEoName.isEmpty ? '—' : farmer.assignedEoName)}',
-    ].join(' · ');
+    final phone = farmer.mobile.isEmpty ? 'No phone' : Formatters.displayPhone(farmer.mobile);
+    final place = farmer.location.isEmpty ? 'No location' : farmer.location.short;
+    final eo = 'EO: ${_isMine ? 'You' : (farmer.assignedEoName.isEmpty ? '—' : farmer.assignedEoName)}';
 
     final radius = BorderRadius.circular(14);
 
@@ -108,11 +102,11 @@ class FarmerCard extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 2),
-                      _meta(line2),
-                      if (line3.isNotEmpty) ...[
-                        const SizedBox(height: 1),
-                        _meta(line3),
-                      ],
+                      _meta(phone),
+                      const SizedBox(height: 1),
+                      _meta(place),
+                      const SizedBox(height: 1),
+                      _meta(eo),
                     ],
                   ),
                 ),

@@ -16,6 +16,17 @@ class DuplicateHit {
   final String reason;
 }
 
+/// What the server said about a PF before it's used (26 Nov).
+enum PfStatus { free, taken, offline }
+
+class PfCheck {
+  const PfCheck(this.status, {this.ownerName});
+  final PfStatus status;
+
+  /// Who holds it, for "PF10432 already belongs to Kamau Peter".
+  final String? ownerName;
+}
+
 /// One page of the All farmers list.
 class FarmerPage {
   const FarmerPage(this.farmers, this.last, this.hasMore);
@@ -56,6 +67,14 @@ class FarmerService {
         .where('assigned_eo_uid', isEqualTo: _uid)
         .snapshots(includeMetadataChanges: true)
         .map((snap) => snap.docs.map(Farmer.fromDoc).toList());
+  }
+
+  /// Every farmer, live: admins only (26 Nov), for the department-wide
+  /// screens. ~2,100 documents, read once per sign-in and then kept up to
+  /// date change by change; the phone's cache serves it offline after the
+  /// first load. EOs never call this: they stay on [myFarmers].
+  Stream<List<Farmer>> allFarmers() {
+    return _farmers.snapshots().map((snap) => snap.docs.map(Farmer.fromDoc).toList());
   }
 
   /// One farmer, live: an edit shows on the detail page the moment it's
@@ -110,6 +129,41 @@ class FarmerService {
     return hits.values.toList();
   }
 
+  /// "pf 10432", "10432", " PF10432 " → "PF10432". Null when blank.
+  /// The seed's PFs are all "PF" + 5 digits, and the uniqueness lock is
+  /// keyed on the exact string, so every PF is stored in that one shape.
+  static String? normalizePf(String? raw) {
+    final t = (raw ?? '').replaceAll(RegExp(r'\s'), '').toUpperCase();
+    if (t.isEmpty) return null;
+    return RegExp(r'^\d+$').hasMatch(t) ? 'PF$t' : t;
+  }
+
+  static bool isValidPf(String pf) => RegExp(r'^PF\d{5}$').hasMatch(pf);
+
+  /// Asks the SERVER whether [pf] is free. Never the cache: a PF claimed
+  /// on someone else's phone this morning isn't in this phone's cache.
+  /// [exceptFarmerId]: the farmer being edited, who may already hold it.
+  Future<PfCheck> checkPf(String pf, {String? exceptFarmerId}) async {
+    try {
+      final lock = await _db
+          .collection('pf_numbers')
+          .doc(pf)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 6));
+      if (!lock.exists) return const PfCheck(PfStatus.free);
+      final owner = lock.get('farmer_id') as String?;
+      if (owner == exceptFarmerId) return const PfCheck(PfStatus.free);
+      String? name;
+      if (owner != null) {
+        final f = await _farmers.doc(owner).get().timeout(const Duration(seconds: 6));
+        name = f.data()?['name'] as String?;
+      }
+      return PfCheck(PfStatus.taken, ownerName: name);
+    } catch (_) {
+      return const PfCheck(PfStatus.offline);
+    }
+  }
+
   /// Registers a new farmer as "PF pending", assigned to this EO.
   ///
   /// Offline-safe, same as Ranch Evaluator: the ID is made on the phone,
@@ -117,38 +171,65 @@ class FarmerService {
   /// (offline, the server never answers, so awaiting would hang). Returns
   /// the new ID plus a future the caller can briefly wait on to tell the
   /// EO whether it synced.
+  ///
+  /// With a PF (26 Nov): [pf] is the normalised PF, and [pfChecked] says
+  /// the server confirmed it free just now. Then the farmer is saved as
+  /// active with that PF AND its uniqueness lock, in one batch: both land
+  /// or neither does. Unchecked (no signal), the PF is kept as
+  /// `pf_reported` on a pending farmer instead, and the Cloud Function
+  /// claims it when it syncs. That way a PF that turns out to be taken
+  /// can never get the whole registration rejected and the farmer lost.
   ({String id, Future<void> serverAck}) register({
     required String name,
     required String mobile,
     String? idNumber,
     String? email,
     required FarmerLocation location,
+    String? pf,
+    bool pfChecked = false,
   }) {
     final profile = SessionService.instance.profile;
     final ref = _farmers.doc();
+    final claim = pf != null && pfChecked;
 
-    final ack = ref.set({
-      'pf_number': null,
-      'status': 'pending_pf',
-      'name': name.trim(),
-      'name_lower': name.trim().toLowerCase(),
-      'search_tokens': SearchTokens.forName(name),
-      'id_number': _blankToNull(idNumber),
-      'mobile': Formatters.normalizePhone(mobile),
-      'email': _blankToNull(email)?.toLowerCase(),
-      'location': location.toMap(),
-      // The registering EO looks after the farmer from now on. That's
-      // what makes it appear in their list and their offline cache.
-      'assigned_eo_uid': _uid,
-      // Stamped from memory, never a Firestore read: a read would come
-      // back blank when registering offline.
-      'assigned_eo_name': profile.fullName,
-      'source': 'app',
-      'created_by': _uid,
-      'created_at': FieldValue.serverTimestamp(),
-      'registered_at': FieldValue.serverTimestamp(),
-      'updated_at': FieldValue.serverTimestamp(),
-    });
+    Map<String, dynamic> doc({required bool withPf}) => {
+          'pf_number': withPf ? pf : null,
+          'status': withPf ? 'active' : 'pending_pf',
+          if (pf != null && !withPf) 'pf_reported': pf,
+          'name': name.trim(),
+          'name_lower': name.trim().toLowerCase(),
+          'search_tokens': SearchTokens.forName(name),
+          'id_number': _blankToNull(idNumber),
+          'mobile': Formatters.normalizePhone(mobile),
+          'email': _blankToNull(email)?.toLowerCase(),
+          'location': location.toMap(),
+          // The registering EO looks after the farmer from now on. That's
+          // what makes it appear in their list and their offline cache.
+          'assigned_eo_uid': _uid,
+          // Stamped from memory, never a Firestore read: a read would come
+          // back blank when registering offline.
+          'assigned_eo_name': profile.fullName,
+          'source': 'app',
+          'created_by': _uid,
+          'created_at': FieldValue.serverTimestamp(),
+          'registered_at': FieldValue.serverTimestamp(),
+          'updated_at': FieldValue.serverTimestamp(),
+        };
+
+    if (!claim) {
+      return (id: ref.id, serverAck: ref.set(doc(withPf: false)));
+    }
+
+    final batch = _db.batch()
+      ..set(ref, doc(withPf: true))
+      // If someone claimed this PF in the seconds since the check, this
+      // set is an overwrite, which the rules refuse (locks can never be
+      // updated), so the batch fails rather than stealing it.
+      ..set(_db.collection('pf_numbers').doc(pf!), {'farmer_id': ref.id});
+    // A failed batch saves nothing, farmer included. So on failure, save
+    // the farmer again without the PF (kept as reported) and let the
+    // Cloud Function sort out the clash. The farmer is never lost.
+    final ack = batch.commit().catchError((Object _) => ref.set(doc(withPf: false)));
 
     return (id: ref.id, serverAck: ack);
   }
@@ -267,6 +348,11 @@ class FarmerService {
   /// and clears whatever that fixes from needs_update. PF, status,
   /// assigned EO and summary are never sent from here, and the rules
   /// reject them if they ever are.
+  ///
+  /// [pfReported] (26 Nov): an EO adding a PF to a farmer who has none.
+  /// It's saved as `pf_reported` and the Cloud Function claims it on the
+  /// server, the same as an unchecked PF at registration. Changing an
+  /// existing PF is admins only: see [changePf].
   void update({
     required Farmer existing,
     required String name,
@@ -274,8 +360,10 @@ class FarmerService {
     String? idNumber,
     String? email,
     required FarmerLocation location,
+    String? pfReported,
   }) {
     _farmers.doc(existing.id).update({
+      if (pfReported != null && existing.pfNumber == null) 'pf_reported': pfReported,
       'name': name.trim(),
       'name_lower': name.trim().toLowerCase(),
       // Rebuilt on every edit: a corrected name must stay findable.
@@ -287,6 +375,28 @@ class FarmerService {
       'needs_update': remainingNeeds(existing.needsUpdate, location),
       'updated_at': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// Admins only (26 Nov): gives [farmer] a new PF, or none.
+  ///
+  /// One batch: release the old lock, claim the new one, update the
+  /// farmer. Needs signal, and the caller checks [newPf] is free first
+  /// ([checkPf]); a PF claimed in between makes the batch fail and nothing
+  /// changes. Old visits keep the PF they were made under.
+  Future<void> changePf(Farmer farmer, String? newPf) {
+    final batch = _db.batch();
+    final locks = _db.collection('pf_numbers');
+    if (farmer.pfNumber != null) batch.delete(locks.doc(farmer.pfNumber));
+    if (newPf != null) batch.set(locks.doc(newPf), {'farmer_id': farmer.id});
+    batch.update(_farmers.doc(farmer.id), {
+      'pf_number': newPf,
+      'status': newPf == null ? 'pending_pf' : 'active',
+      'pf_reported': FieldValue.delete(),
+      // A PF clash flagged by the Cloud Function is settled by this.
+      'needs_update': FieldValue.arrayRemove(['pf']),
+      'updated_at': FieldValue.serverTimestamp(),
+    });
+    return batch.commit().timeout(const Duration(seconds: 10));
   }
 
   /// What's still missing after an edit is saved.

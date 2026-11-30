@@ -4,6 +4,7 @@ import '../models/farmer.dart';
 import '../models/farmer_sort.dart';
 import '../services/auth_service.dart';
 import '../services/farmer_service.dart';
+import '../services/session_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/farmer_card.dart';
@@ -16,6 +17,9 @@ import 'visit_setup_screen.dart';
 /// so it's the first card, no scrolling. Works offline from the cache.
 /// To visit a colleague's farmer, go through Farmers → All farmers and
 /// tap Start a visit on their page.
+///
+/// Admins (26 Nov) pick from every farmer: they have no farmers of their
+/// own, and they visit wherever they're needed.
 class FarmerPickerScreen extends StatefulWidget {
   const FarmerPickerScreen({super.key});
 
@@ -25,7 +29,12 @@ class FarmerPickerScreen extends StatefulWidget {
 
 class _FarmerPickerScreenState extends State<FarmerPickerScreen> {
   String _query = '';
-  late final Stream<List<Farmer>> _stream = FarmerService.instance.myFarmers();
+  final _admin = SessionService.instance.profile.isAdmin;
+  // Admins: the same all-farmers query AdminData already listens to, so
+  // Firestore serves both from one cached result rather than two reads.
+  late final Stream<List<Farmer>> _stream = _admin
+      ? FarmerService.instance.allFarmers()
+      : FarmerService.instance.myFarmers();
   final _uid = AuthService.instance.currentUser?.uid;
 
   @override
@@ -46,14 +55,14 @@ class _FarmerPickerScreenState extends State<FarmerPickerScreen> {
               TextField(
                 autofocus: false,
                 onChanged: (v) => setState(() => _query = v),
-                decoration: const InputDecoration(
-                  hintText: 'Search your farmers…',
-                  prefixIcon: Icon(Icons.search),
+                decoration: InputDecoration(
+                  hintText: _admin ? 'Search all farmers…' : 'Search your farmers…',
+                  prefixIcon: const Icon(Icons.search),
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Your farmers · newest first',
+              Text(
+                _admin ? 'All farmers · newest first' : 'Your farmers · newest first',
                 style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
               const SizedBox(height: 8),

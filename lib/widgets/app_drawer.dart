@@ -2,6 +2,7 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/material.dart';
 
 import '../constants/app_info.dart';
+import '../screens/change_password_screen.dart';
 import '../screens/due_visits_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/my_reports_screen.dart';
@@ -301,6 +302,16 @@ class AppDrawer extends StatelessWidget {
             ),
             _item(
               context,
+              icon: Icons.lock_outline,
+              label: 'Change password',
+              onTap: () {
+                Navigator.of(context).pop(); // close the drawer first
+                Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const ChangePasswordScreen()));
+              },
+            ),
+            _item(
+              context,
               icon: Icons.info_outline,
               label: 'About',
               onTap: () {
@@ -313,6 +324,10 @@ class AppDrawer extends StatelessWidget {
                   applicationVersion: 'v${AppInfo.version}',
                   applicationIcon: const AppLogo(size: 48),
                   applicationLegalese: AppInfo.tagline,
+                  children : const [
+                    SizedBox(height: 16),
+                    Text('Developed by Ryan Mburu 2026 © '),
+                  ],
                 );
               },
             ),

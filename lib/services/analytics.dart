@@ -5,19 +5,117 @@ import '../models/farmer.dart';
 import '../models/visit.dart';
 import '../utils/formatters.dart';
 
-/// The Analytics tab's time ranges. Every range runs from its start up
-/// to the end of today, so "Month" on the 24th means 1–24 Nov, except
-/// [lastWeek], which is the whole of last week (for Monday's meeting).
-enum Period {
-  week('This week'),
-  lastWeek('Last week'),
+/// The four kinds of period, one dropdown each (Ryan, 26 Nov).
+enum PeriodKind {
+  week('Week'),
   month('Month'),
-  quarter('3 months'),
+  quarter('Quarter'),
   year('Year');
 
-  const Period(this.label);
+  const PeriodKind(this.label);
   final String label;
 }
+
+/// One choice from a dropdown: a calendar week (Mon–Sun), month, quarter
+/// or year, named by its first day. The one that contains today runs to
+/// the end of today ("this month" on the 26th is 1–26 Nov); any earlier
+/// one is the whole period.
+@immutable
+class Period {
+  const Period(this.kind, this.start);
+
+  final PeriodKind kind;
+
+  /// Local midnight on the first day: a Monday, a 1st, 1 Jan/Apr/Jul/Oct.
+  final DateTime start;
+
+  /// The day after the period ends, whether or not it's over yet.
+  DateTime get fullEnd => switch (kind) {
+        PeriodKind.week => DateTime(start.year, start.month, start.day + 7),
+        PeriodKind.month => DateTime(start.year, start.month + 1, 1),
+        PeriodKind.quarter => DateTime(start.year, start.month + 3, 1),
+        PeriodKind.year => DateTime(start.year + 1, 1, 1),
+      };
+
+  /// The period that contains [d].
+  factory Period.containing(PeriodKind kind, DateTime d) => Period(
+        kind,
+        switch (kind) {
+          PeriodKind.week => DateTime(d.year, d.month, d.day - (d.weekday - 1)),
+          PeriodKind.month => DateTime(d.year, d.month, 1),
+          PeriodKind.quarter => DateTime(d.year, ((d.month - 1) ~/ 3) * 3 + 1, 1),
+          PeriodKind.year => DateTime(d.year, 1, 1),
+        },
+      );
+
+  /// The one before this, of the same kind.
+  Period get before => Period(
+        kind,
+        switch (kind) {
+          PeriodKind.week => DateTime(start.year, start.month, start.day - 7),
+          PeriodKind.month => DateTime(start.year, start.month - 1, 1),
+          PeriodKind.quarter => DateTime(start.year, start.month - 3, 1),
+          PeriodKind.year => DateTime(start.year - 1, 1, 1),
+        },
+      );
+
+  bool isCurrent(DateTime now) => !now.isBefore(start) && now.isBefore(fullEnd);
+
+  /// What the dropdown shows: "This week", "Last week", "Week 41";
+  /// "This month", "October", "December 2025"; "Q4", "Q2 2025"; "2026".
+  /// The year is added only when it isn't this year.
+  String label(DateTime now) {
+    final thisYear = start.year == now.year;
+    switch (kind) {
+      case PeriodKind.week:
+        final current = Period.containing(PeriodKind.week, now);
+        if (this == current) return 'This week';
+        if (this == current.before) return 'Last week';
+        final wk = Formatters.isoWeek(start);
+        return Formatters.isoWeekYear(start) == Formatters.isoWeekYear(now)
+            ? 'Week $wk'
+            : 'Week $wk, ${Formatters.isoWeekYear(start)}';
+      case PeriodKind.month:
+        if (isCurrent(now)) return 'This month';
+        final name = _monthNames[start.month - 1];
+        return thisYear ? name : '$name ${start.year}';
+      case PeriodKind.quarter:
+        final q = 'Q${(start.month - 1) ~/ 3 + 1}';
+        return thisYear ? q : '$q ${start.year}';
+      case PeriodKind.year:
+        return '${start.year}';
+    }
+  }
+
+  /// The choices in one dropdown, newest first: 52 weeks, 24 months,
+  /// 8 quarters, 2 years, which is everything back to the start of last
+  /// year (where the admin's data starts) and a bit more for weeks.
+  static List<Period> options(PeriodKind kind, DateTime now) {
+    final count = switch (kind) {
+      PeriodKind.week => 52,
+      PeriodKind.month => 24,
+      PeriodKind.quarter => 8,
+      PeriodKind.year => 2,
+    };
+    final out = <Period>[Period.containing(kind, now)];
+    while (out.length < count) {
+      out.add(out.last.before);
+    }
+    return out;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is Period && other.kind == kind && other.start == start;
+
+  @override
+  int get hashCode => Object.hash(kind, start);
+}
+
+const _monthNames = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
 
 /// From [start] (inclusive) to [end] (exclusive), both local midnights.
 class DateRange {
@@ -51,6 +149,21 @@ class WeakQuestion {
   double get share => bad / answered;
 }
 
+/// One EO's numbers for the admin's "By EO" card (26 Nov).
+class EoRow {
+  EoRow(this.uid, this.name);
+  final String uid;
+  final String name;
+  int visits = 0;
+  final Set<String> farms = {};
+  final List<int> scores = [];
+
+  /// The mean of their scored visits; paper visits have no score and are
+  /// left out, so they can't drag an EO's average towards 0.
+  int? get avgScore =>
+      scores.isEmpty ? null : (scores.reduce((a, b) => a + b) / scores.length).round();
+}
+
 /// One county or sub-county's herd, for "Herd by area". Mutable only
 /// while [EoStats.herdByArea] adds farms into it.
 class AreaHerd {
@@ -68,14 +181,6 @@ const _mon = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
-/// "16–21 Nov" for the FCL week (Mon–Sat) starting on [monday].
-String _weekDays(DateTime monday) {
-  final sat = DateTime(monday.year, monday.month, monday.day + 5);
-  return monday.month == sat.month
-      ? '${monday.day}–${sat.day} ${_mon[sat.month - 1]}'
-      : '${monday.day} ${_mon[monday.month - 1]}–${sat.day} ${_mon[sat.month - 1]}';
-}
-
 /// [d] moved by [n] calendar months, with the day held where it can be:
 /// 31 Mar minus a month is 28 Feb, not 3 Mar (what DateTime would do).
 DateTime addMonths(DateTime d, int n) {
@@ -92,6 +197,7 @@ DateTime addMonths(DateTime d, int n) {
 /// numbers can be checked by hand for any date.
 class EoStats {
   EoStats._({
+    required this.now,
     required this.period,
     required this.range,
     required this.previous,
@@ -109,6 +215,9 @@ class EoStats {
     required this.weakQuestions,
   });
 
+  /// When these numbers were worked out: "this week" and "last week"
+  /// are named relative to it.
+  final DateTime now;
   final Period period;
   final DateRange range;
 
@@ -159,23 +268,46 @@ class EoStats {
   /// Up to three questions most often answered badly.
   final List<WeakQuestion> weakQuestions;
 
-  /// "vs Oct", "vs last week": what the visits card compares against.
-  String get comparedTo => switch (period) {
-        Period.week => 'vs last week',
-        Period.lastWeek => 'vs ${_weekDays(previous.start)}',
-        Period.month => 'vs ${_mon[previous.start.month - 1]}',
-        Period.quarter =>
-          'vs ${_mon[previous.start.month - 1]}–${_mon[addMonths(previous.start, 2).month - 1]}',
-        Period.year => 'vs ${previous.start.year}',
-      };
-
-  /// "1–24 Nov 2026", shown under the period pills. Last week reads
-  /// "Week 47 · 16–21 Nov 2026", the way it'll be called in the meeting.
-  String get rangeLabel {
-    if (period == Period.lastWeek) {
-      return 'Week ${Formatters.isoWeek(range.start)} · ${_weekDays(range.start)} ${range.start.year}';
+  /// "vs Oct", "vs last week", "vs Q3", "vs 2025": what the visits card
+  /// compares against. The year is added when it differs from the one
+  /// being looked at ("vs Dec 2025" for January).
+  String get comparedTo {
+    final prev = period.before;
+    switch (period.kind) {
+      case PeriodKind.week:
+        final label = prev.label(now);
+        // "vs Last week" reads oddly mid-sentence; lower-case those two.
+        return 'vs ${label.startsWith('Last') || label.startsWith('This') ? label.toLowerCase() : label}';
+      case PeriodKind.month:
+        final m = _mon[prev.start.month - 1];
+        return prev.start.year == period.start.year ? 'vs $m' : 'vs $m ${prev.start.year}';
+      case PeriodKind.quarter:
+        final q = 'Q${(prev.start.month - 1) ~/ 3 + 1}';
+        return prev.start.year == period.start.year ? 'vs $q' : 'vs $q ${prev.start.year}';
+      case PeriodKind.year:
+        return 'vs ${prev.start.year}';
     }
+  }
+
+  /// The dates under the dropdowns: "Week 47 · 16–21 Nov 2026" (weeks shown
+  /// Mon–Sat, FCL's working week), "1–26 Nov 2026", "1 Oct – 26 Nov 2026".
+  String get rangeLabel => rangeText(period, now);
+
+  /// The same text for any period, for the dates under each choice in the
+  /// dropdown's list.
+  static String rangeText(Period period, DateTime now) {
+    final range = rangeOf(period, now);
     final s = range.start;
+    if (period.kind == PeriodKind.week) {
+      // Saturday, or today if the week isn't that far yet.
+      final sat = DateTime(s.year, s.month, s.day + 5);
+      final last = range.end.subtract(const Duration(days: 1));
+      final e = last.isBefore(sat) ? last : sat;
+      final days = s.month == e.month
+          ? '${s.day}–${e.day} ${_mon[e.month - 1]}'
+          : '${s.day} ${_mon[s.month - 1]} – ${e.day} ${_mon[e.month - 1]}';
+      return 'Week ${Formatters.isoWeek(s)} · $days ${e.year}';
+    }
     final e = range.end.subtract(const Duration(days: 1));
     final sameMonth = s.month == e.month && s.year == e.year;
     return sameMonth
@@ -190,37 +322,37 @@ class EoStats {
   /// with one visit, a single "No" would top the list at 100 %.
   static const minAnswers = 3;
 
+  /// The current period runs to the end of today; a past one is whole.
+  /// (Last week ends Sunday night, so a Sunday visit still counts.)
   static DateRange rangeOf(Period p, DateTime now) {
-    // Last week ends where this week starts (Monday 00:00), so a Sunday
-    // visit still counts; every other period runs to the end of today.
-    final end = p == Period.lastWeek
-        ? DateTime(now.year, now.month, now.day - (now.weekday - 1))
-        : DateTime(now.year, now.month, now.day + 1);
-    final start = switch (p) {
-      Period.week => DateTime(now.year, now.month, now.day - (now.weekday - 1)),
-      Period.lastWeek => DateTime(now.year, now.month, now.day - (now.weekday - 1) - 7),
-      Period.month => DateTime(now.year, now.month, 1),
-      // This month and the two before it: Sep 1 – Nov 24.
-      Period.quarter => DateTime(now.year, now.month - 2, 1),
-      Period.year => DateTime(now.year, 1, 1),
-    };
-    return DateRange(start, end);
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    final end = p.fullEnd.isAfter(tomorrow) ? tomorrow : p.fullEnd;
+    return DateRange(p.start, end);
   }
 
-  static DateRange previousOf(Period p, DateRange r) => switch (p) {
-        // A full week against the full week before it.
-        Period.week || Period.lastWeek => DateRange(
-            DateTime(r.start.year, r.start.month, r.start.day - 7),
-            DateTime(r.end.year, r.end.month, r.end.day - 7)),
-        Period.month => DateRange(addMonths(r.start, -1), addMonths(r.end, -1)),
-        Period.quarter => DateRange(addMonths(r.start, -3), addMonths(r.end, -3)),
-        Period.year => DateRange(addMonths(r.start, -12), addMonths(r.end, -12)),
-      };
+  /// The period before, cut to the same length: 1–26 Oct against 1–26
+  /// Nov while November is running, all of October against all of
+  /// November once it's over. Never a part period against a whole one.
+  static DateRange previousOf(Period p, DateRange r) {
+    final prev = p.before;
+    final full = r.end == p.fullEnd;
+    if (full) return DateRange(prev.start, prev.fullEnd);
+    final DateTime end = switch (p.kind) {
+      PeriodKind.week => DateTime(r.end.year, r.end.month, r.end.day - 7),
+      PeriodKind.month => addMonths(r.end, -1),
+      PeriodKind.quarter => addMonths(r.end, -3),
+      PeriodKind.year => addMonths(r.end, -12),
+    };
+    return DateRange(prev.start, end);
+  }
 
+  /// [registeredBy]: whose registrations count as "New farmers": the
+  /// EO's own uid, the filtered EO for an admin, or null for an admin
+  /// looking at all EOs (anyone's registrations count).
   static EoStats compute({
     required List<Visit> visits,
     required List<Farmer> farmers,
-    required String uid,
+    required String? registeredBy,
     required Period period,
     required DateTime now,
   }) {
@@ -270,6 +402,7 @@ class EoStats {
     ]..sort((a, b) => a.$2.pct!.compareTo(b.$2.pct!));
 
     return EoStats._(
+      now: now,
       period: period,
       range: range,
       previous: previous,
@@ -279,14 +412,16 @@ class EoStats {
       newFarmers: farmers
           .where((f) =>
               f.source == 'app' &&
-              f.createdBy == uid &&
+              (registeredBy == null || f.createdBy == registeredBy) &&
               f.registeredAt != null &&
               range.contains(f.registeredAt!))
           .length,
       avgPigs: herd.isEmpty ? null : (herd.reduce((a, b) => a + b) / herd.length).round(),
       pigFarms: herd.length,
       avgScore: pcts.isEmpty ? null : (pcts.reduce((a, b) => a + b) / pcts.length).round(),
-      buckets: _lastWeeks(submitted, now, range),
+      // Anchored on the period's last day, not today: pick October and the
+      // chart shows the 8 weeks up to the end of October.
+      buckets: _lastWeeks(submitted, range.end.subtract(const Duration(days: 1)), range),
       ratings: ratings,
       subcounties: subcounties,
       sections: sections,
@@ -294,11 +429,11 @@ class EoStats {
     );
   }
 
-  /// The visits chart: this week and the seven before it, Mon–Sun each
-  /// (a Sunday visit counts in its week). Always eight bars, so the chart
-  /// is the same size on day one and after two years.
-  static List<Bucket> _lastWeeks(List<Visit> submitted, DateTime now, DateRange selected) {
-    final thisMonday = DateTime(now.year, now.month, now.day - (now.weekday - 1));
+  /// The visits chart: the week containing [anchor] and the seven before
+  /// it, Mon–Sun each (a Sunday visit counts in its week). Always eight
+  /// bars, so the chart is the same size on day one and after two years.
+  static List<Bucket> _lastWeeks(List<Visit> submitted, DateTime anchor, DateRange selected) {
+    final thisMonday = DateTime(anchor.year, anchor.month, anchor.day - (anchor.weekday - 1));
     final out = <Bucket>[];
     for (var i = chartWeeks - 1; i >= 0; i--) {
       final start = DateTime(thisMonday.year, thisMonday.month, thisMonday.day - 7 * i);
@@ -396,6 +531,32 @@ class EoStats {
       areas[name] = a;
     }
     return areas.values.toList()..sort((a, b) => b.pigs.compareTo(a.pigs));
+  }
+
+  /// Per-EO numbers for [range], most visits first (admins, 26 Nov).
+  /// [eos] are everyone who should have a row even with no visits, as
+  /// (uid, name): a zero is exactly what a manager needs to see.
+  static List<EoRow> byEo(
+    List<Visit> visits,
+    DateRange range, {
+    required List<(String, String)> eos,
+  }) {
+    final rows = {for (final (uid, name) in eos) uid: EoRow(uid, name)};
+    for (final v in visits) {
+      if (v.isDraft || !range.contains(v.visitDate)) continue;
+      // Someone not in [eos] (an admin, a deactivated EO) still gets a
+      // row, named as the visit names them.
+      final r = rows.putIfAbsent(v.eoUid, () => EoRow(v.eoUid, v.eoName));
+      r.visits++;
+      r.farms.add(v.farmerId);
+      final pct = v.score.pct;
+      if (pct != null) r.scores.add(pct);
+    }
+    return rows.values.toList()
+      ..sort((a, b) {
+        final byVisits = b.visits.compareTo(a.visits);
+        return byVisits != 0 ? byVisits : a.name.compareTo(b.name);
+      });
   }
 
   /// The biggest farms by their latest count, whoever visited (top 10,

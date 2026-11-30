@@ -2,12 +2,14 @@ import 'dart:typed_data';
 
 import 'package:excel_plus/excel_plus.dart';
 import 'package:share_plus/share_plus.dart';
+
 import '../constants/visit_template.dart';
 import 'projections.dart';
 import 'session_service.dart';
 
-/// The Projections page as an Excel workbook: a Summary sheet, then one
-/// sheet per month listing the farms behind that month's pigs.
+/// The Projections page as an Excel workbook: one sheet per month listing
+/// the farms behind that month's pigs, then a Summary sheet last (Ryan,
+/// 25 Nov: the months are what people open the file for).
 ///
 /// Built on the phone from the same numbers the page shows, so it works
 /// offline and the file always matches the screen.
@@ -46,11 +48,19 @@ class ProjectionExport {
     ('Last visited by', 20),
     ('Count status', 15),
     ('Farm score (%)', 14),
-    ('Age at last visit', 16),
-    ('Pigs ready', 11),
-    ('Pigs on farm', 12),
     ('Sows', 7),
+    ('Total population', 16),
+    ('Age at last visit', 16),
+    ('Projected Pigs', 14),
   ];
+
+  /// The columns for one export: an admin's gets an "EO" column after the
+  /// farmer (26 Nov), because their file mixes every EO's farms.
+  static List<(String, double)> _columnsFor(bool withEo) => [
+        ..._columns.take(2),
+        if (withEo) ('EO', 18),
+        ..._columns.skip(2),
+      ];
 
   /// "RyanMburu-Projections-2026-11-25.xlsx", the same name style as the
   /// farm visit PDFs, so a folder of exports sorts by date.
@@ -67,29 +77,45 @@ class ProjectionExport {
     return '${words.isEmpty ? 'EO' : words}-Projections-$date.xlsx';
   }
 
+  /// [title]: whose projections these are: the EO's name, or for an admin
+  /// "All EOs" / the filtered EO. Heads the Summary and names the file.
+  /// [withEo]: add the EO column (admins).
   static List<int> build(
     Projections p, {
-    required String eoName,
+    required String title,
     required DateTime now,
     required int staleMonths,
+    bool withEo = false,
   }) {
-    final excel = Excel.createExcel(); // starts with one sheet, "Sheet1"
-    excel.rename('Sheet1', 'Summary');
-    _summary(excel['Summary'], p, eoName: eoName, now: now, staleMonths: staleMonths);
+    // A new workbook always starts with one sheet, "Sheet1". Renaming it to
+    // the first month (instead of adding the months after it) keeps the
+    // tabs in order: Nov, Dec … Mar, then Summary, with no stray Sheet1.
+    final excel = Excel.createExcel();
+    final firstName = _sheetName(p.months.first.month);
+    excel.rename('Sheet1', firstName);
     for (final m in p.months) {
-      _month(excel[_sheetName(m.month)], m, now: now, staleMonths: staleMonths);
+      _month(excel[_sheetName(m.month)], m,
+          now: now, staleMonths: staleMonths, withEo: withEo);
     }
-    excel.setDefaultSheet('Summary'); // the file opens on the summary
+    // Created last, so it's the last tab.
+    _summary(excel['Summary'], p, eoName: title, now: now, staleMonths: staleMonths);
+    excel.setDefaultSheet(firstName); // the file opens on this month
     return excel.encode()!;
   }
 
   /// Builds the file and opens the share sheet. Throws if building fails;
   /// the screen catches it and says so.
-  static Future<void> share(Projections p, {required int staleMonths}) async {
+  /// [title] defaults to the signed-in person's name (an EO's own file).
+  static Future<void> share(
+    Projections p, {
+    required int staleMonths,
+    String? title,
+    bool withEo = false,
+  }) async {
     final now = DateTime.now();
-    final eo = SessionService.instance.profile.fullName;
-    final bytes = build(p, eoName: eo, now: now, staleMonths: staleMonths);
-    final name = filename(eo, now);
+    final t = title ?? SessionService.instance.profile.fullName;
+    final bytes = build(p, title: t, now: now, staleMonths: staleMonths, withEo: withEo);
+    final name = filename(t, now);
     await SharePlus.instance.share(ShareParams(
       files: [
         XFile.fromData(
@@ -122,7 +148,7 @@ class ProjectionExport {
         _muted);
     r++;
 
-    for (final (c, h) in ['Month', 'Pigs ready', 'Farms'].indexed) {
+    for (final (c, h) in ['Month', 'Projected Pigs', 'Farms'].indexed) {
       _put(s, c, r, TextCellValue(h), _header);
     }
     r++;
@@ -157,7 +183,7 @@ class ProjectionExport {
     }
 
     s.setColumnWidth(0, 18);
-    s.setColumnWidth(1, 12);
+    s.setColumnWidth(1, 15);
     s.setColumnWidth(2, 10);
   }
 
@@ -166,10 +192,12 @@ class ProjectionExport {
     ProjectedMonth m, {
     required DateTime now,
     required int staleMonths,
+    required bool withEo,
   }) {
+    final columns = _columnsFor(withEo);
     // Header in the very first row, so Excel's filter and sort work on
     // the sheet without anyone having to select a range first.
-    for (final (c, col) in _columns.indexed) {
+    for (final (c, col) in columns.indexed) {
       _put(s, c, 0, TextCellValue(col.$1), _header);
       s.setColumnWidth(c, col.$2);
     }
@@ -189,6 +217,7 @@ class ProjectionExport {
       var c = 0;
       _put(s, c++, r, IntCellValue(r));
       _put(s, c++, r, TextCellValue(f.name));
+      if (withEo) _put(s, c++, r, TextCellValue(f.assignedEoName));
       _textOrNa(s, c++, r, f.idNumber);
       _textOrNa(s, c++, r, f.pfNumber);
       // Text, not a number: a number would drop the leading 0 (0712…).
@@ -204,13 +233,13 @@ class ProjectionExport {
       // Blank, not 0, for paper visits: they were never scored, and 0
       // would read as a terrible farm.
       _put(s, c++, r, sum.scorePct == null ? null : IntCellValue(sum.scorePct!));
+      _put(s, c++, r, sum.sows == null ? null : IntCellValue(sum.sows!));
+      _put(s, c++, r, sum.totalPigs == null ? null : IntCellValue(sum.totalPigs!));
       _put(s, c++, r,
           TextCellValue(band >= 0 && band < PopulationTemplate.bands.length
               ? '${PopulationTemplate.bands[band].$2} months'
               : ''));
       _put(s, c++, r, IntCellValue(pigs), _bold);
-      _put(s, c++, r, sum.totalPigs == null ? null : IntCellValue(sum.totalPigs!));
-      _put(s, c++, r, sum.sows == null ? null : IntCellValue(sum.sows!));
       r++;
     }
 
@@ -218,7 +247,8 @@ class ProjectionExport {
     // drag the total row into the middle of it.
     r++;
     _put(s, 1, r, TextCellValue('Total, ${m.farms.length} farms'), _bold);
-    _put(s, 13, r, IntCellValue(m.pigs), _bold);
+    // Projected Pigs is always the last column, with or without "EO".
+    _put(s, columns.length - 1, r, IntCellValue(m.pigs), _bold);
   }
 
   // ── helpers ────────────────────────────────────────────────────────────
