@@ -308,7 +308,7 @@ class _VisitCard extends StatelessWidget {
                   ),
                 ),
               if (legacy && pct == null)
-                const Text('Paper',
+                const Text('Old App',
                     style: TextStyle(fontSize: 12, color: AppColors.muted))
               else
                 Text(pct == null ? '—' : '$pct%',

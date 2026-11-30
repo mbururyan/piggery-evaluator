@@ -35,14 +35,24 @@ export async function refreshFarmer(farmerId) {
   }
 
   const next = buildSummary(visitsSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
-  if (sameSummary(farmerSnap.get('summary'), next)) return 'unchanged';
+
+  // Unassigned farmers (30 Nov: 2023-24 farmers whose registering EO has
+  // left and who had no visit by a current EO) go to the first EO who
+  // visits them. Done here, on the server, because the rules only let an
+  // EO edit their OWN farmers, so the phone can't claim one itself.
+  const claim = !farmerSnap.get('assigned_eo_uid') && next?.last_eo_uid
+    ? { assigned_eo_uid: next.last_eo_uid, assigned_eo_name: next.last_eo_name ?? '' }
+    : null;
+
+  if (!claim && sameSummary(farmerSnap.get('summary'), next)) return 'unchanged';
 
   await farmerRef.update({
     summary: next ?? FieldValue.delete(),
     // When the server last worked it out: helps when checking it by hand.
     summary_updated_at: FieldValue.serverTimestamp(),
+    ...claim,
   });
-  return next ? 'updated' : 'cleared';
+  return claim ? 'assigned' : next ? 'updated' : 'cleared';
 }
 
 export const onVisitWritten = onDocumentWritten(
